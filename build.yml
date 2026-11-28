@@ -1,0 +1,70 @@
+name: Build Chitti APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Find the project (works with the zip or with normal folders)
+        run: |
+          ROOT="$GITHUB_WORKSPACE"
+          if [ -f chitti-project.zip ]; then
+            mkdir -p /tmp/p
+            unzip -q chitti-project.zip -d /tmp/p
+            ROOT=/tmp/p
+          fi
+          SETTINGS="$(find "$ROOT" -name settings.gradle | head -1)"
+          if [ -z "$SETTINGS" ]; then echo "settings.gradle not found"; exit 1; fi
+          echo "PROJ=$(dirname "$SETTINGS")" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Download the offline voice model (free, Apache 2.0)
+        run: |
+          set -e
+          mkdir -p /tmp/model
+          if ! curl -fL --retry 3 -o /tmp/model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-in-0.4.zip; then
+            curl -fL --retry 3 -o /tmp/model.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          fi
+          unzip -q /tmp/model.zip -d /tmp/model
+          DEST="$PROJ/app/src/main/assets/vosk-model"
+          mkdir -p "$DEST"
+          cp -r /tmp/model/*/. "$DEST/"
+          cat /proc/sys/kernel/random/uuid > "$DEST/uuid"
+          ls "$DEST"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build the APK
+        working-directory: ${{ env.PROJ }}
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Collect the APK
+        run: cp "$PROJ/app/build/outputs/apk/debug/app-debug.apk" Chitti.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Chitti-APK
+          path: Chitti.apk
+
+      - name: Publish a release (gives a direct download link)
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Chitti build ${{ github.run_number }}
+          files: Chitti.apk
